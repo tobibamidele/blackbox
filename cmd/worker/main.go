@@ -1,0 +1,107 @@
+// Command worker runs the watchtower and the job queue, and offers small operator commands.
+//
+//	worker                      run watchtower + job loop (default)
+//	worker ingest POOL [-from RFC3339] [-to RFC3339]   enqueue a window ingest (default: last 24h)
+//	worker track POOL           fetch a pool and add it to the watchtower
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"log/slog"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/tobibamidele/blackbox/internal/cg"
+	"github.com/tobibamidele/blackbox/internal/config"
+	"github.com/tobibamidele/blackbox/internal/ingest"
+	"github.com/tobibamidele/blackbox/internal/store"
+	"github.com/tobibamidele/blackbox/internal/watchtower"
+	"github.com/tobibamidele/blackbox/internal/worker"
+)
+
+func main() {
+	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	if err := run(log); err != nil {
+		log.Error("worker", "err", err)
+		os.Exit(1)
+	}
+}
+
+func run(log *slog.Logger) error {
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	db, err := store.Open(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	if err := db.Migrate(ctx); err != nil {
+		return err
+	}
+
+	args := os.Args[1:]
+	if len(args) > 0 && args[0] == "ingest" {
+		fs := flag.NewFlagSet("ingest", flag.ExitOnError)
+		from := fs.String("from", "", "window start (RFC3339), default 24h before -to")
+		to := fs.String("to", "", "window end (RFC3339), default now")
+		pool, rest := splitPool(args[1:])
+		fs.Parse(rest)
+		if pool == "" {
+			return fmt.Errorf("usage: worker ingest POOL [-from T] [-to T]")
+		}
+		end := time.Now().UTC()
+		if *to != "" {
+			if end, err = time.Parse(time.RFC3339, *to); err != nil {
+				return fmt.Errorf("-to: %w", err)
+			}
+		}
+		start := end.Add(-24 * time.Hour)
+		if *from != "" {
+			if start, err = time.Parse(time.RFC3339, *from); err != nil {
+				return fmt.Errorf("-from: %w", err)
+			}
+		}
+		id, err := db.Enqueue(ctx, worker.KindIngestWindow, worker.IngestWindowPayload{Pool: pool, From: start, To: end})
+		if err != nil {
+			return err
+		}
+		fmt.Printf("enqueued job %d\n", id)
+		return nil
+	}
+
+	if cfg.CGAPIKey == "" {
+		return fmt.Errorf("CG_API_KEY is required")
+	}
+	client := cg.New(cg.Options{BaseURL: cfg.CGBaseURL, APIKey: cfg.CGAPIKey, AuthHeader: cfg.CGAuthHeader, RatePerMin: cfg.CGRatePerMin, Logger: log})
+	ing := &ingest.Service{CG: client, DB: db, Network: cfg.Network, Log: log}
+
+	if len(args) > 1 && args[0] == "track" {
+		if _, err := ing.RefreshPool(ctx, args[1]); err != nil {
+			return err
+		}
+		return db.SetTracked(ctx, args[1], true)
+	}
+
+	wt := &watchtower.Watchtower{CG: client, DB: db, Ingest: ing, Network: cfg.Network, Every: cfg.WatchInterval, TokenEvery: cfg.TokenSnapshotEvery, Log: log}
+	w := &worker.Worker{DB: db, Ingest: ing, Log: log, Poll: 2 * time.Second}
+	log.Info("worker started", "network", cfg.Network, "watch_every", cfg.WatchInterval)
+	go wt.Run(ctx)
+	w.Run(ctx)
+	return nil
+}
+
+// splitPool lets the pool address come before the flags ("ingest POOL -from ...").
+func splitPool(args []string) (string, []string) {
+	if len(args) > 0 && len(args[0]) > 0 && args[0][0] != '-' {
+		return args[0], args[1:]
+	}
+	return "", args
+}

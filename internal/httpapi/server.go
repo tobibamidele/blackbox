@@ -1,0 +1,165 @@
+// Package httpapi serves the BLACKBOX JSON API. Routes use Go 1.22 method+path patterns.
+// Every error is {"error":{"code","message"}}; see docs/API.md for the full contract.
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/tobibamidele/blackbox/internal/cg"
+	"github.com/tobibamidele/blackbox/internal/ingest"
+	"github.com/tobibamidele/blackbox/internal/ratelimit"
+	"github.com/tobibamidele/blackbox/internal/store"
+)
+
+// Version is reported by /v1/health. Override at build time with -ldflags.
+var Version = "dev"
+
+// Server holds the API's dependencies.
+type Server struct {
+	DB         *store.DB
+	CG         *cg.Client
+	Ingest     *ingest.Service
+	Network    string
+	CORSOrigin string
+	Log        *slog.Logger
+
+	limMu sync.Mutex
+	lims  map[string]*ratelimit.Bucket
+}
+
+// Handler builds the routed handler with middleware applied.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/health", s.health)
+	mux.HandleFunc("GET /v1/search", s.search)
+	mux.HandleFunc("GET /v1/trending", s.trending)
+	mux.HandleFunc("GET /v1/tokens/{mint}", s.token)
+	mux.HandleFunc("GET /v1/pools/{pool}/candles", s.candles)
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		writeErr(w, http.StatusNotFound, "not_found", "no such route")
+	})
+	return s.recoverer(s.cors(s.throttle(s.logRequests(mux))))
+}
+
+// ---- JSON helpers --------------------------------------------------------------------------
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+type errBody struct {
+	Error struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
+func writeErr(w http.ResponseWriter, status int, code, msg string) {
+	var b errBody
+	b.Error.Code, b.Error.Message = code, msg
+	writeJSON(w, status, b)
+}
+
+// upstreamErr maps a CoinGecko failure to an API error: 404/400 from CoinGecko means the caller
+// asked for something that does not exist; anything else is a bad gateway.
+func upstreamErr(w http.ResponseWriter, err error) {
+	var ae *cg.APIError
+	switch {
+	case errors.As(err, &ae) && (ae.Status == 404 || ae.Status == 400):
+		writeErr(w, http.StatusNotFound, "not_found", "CoinGecko has no data for that identifier")
+	case errors.Is(err, context.Canceled):
+		writeErr(w, 499, "canceled", "request canceled")
+	default:
+		writeErr(w, http.StatusBadGateway, "upstream_error", "CoinGecko request failed")
+	}
+}
+
+// ---- middleware ----------------------------------------------------------------------------
+
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *statusWriter) WriteHeader(c int) { w.status = c; w.ResponseWriter.WriteHeader(c) }
+
+func (s *Server) logRequests(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		sw := &statusWriter{ResponseWriter: w, status: 200}
+		next.ServeHTTP(sw, r)
+		s.Log.Info("http", "method", r.Method, "path", r.URL.Path, "status", sw.status, "ms", time.Since(start).Milliseconds())
+	})
+}
+
+func (s *Server) recoverer(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if v := recover(); v != nil {
+				s.Log.Error("panic", "value", v, "path", r.URL.Path)
+				writeErr(w, http.StatusInternalServerError, "internal", "internal error")
+			}
+		}()
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) cors(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		origin := s.CORSOrigin
+		if origin == "" {
+			origin = "*"
+		}
+		w.Header().Set("Access-Control-Allow-Origin", origin)
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// throttle applies a per-IP limit of 120 requests/minute with a burst of 30. Endpoints that fan out
+// to CoinGecko share the client-side limiter on top of this, so one visitor cannot drain the budget.
+func (s *Server) throttle(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ip, _, err := net.SplitHostPort(r.RemoteAddr)
+		if err != nil {
+			ip = r.RemoteAddr
+		}
+		if xf := r.Header.Get("X-Forwarded-For"); xf != "" { // set by Caddy in deployment
+			ip = strings.TrimSpace(strings.Split(xf, ",")[0])
+		}
+		s.limMu.Lock()
+		if s.lims == nil {
+			s.lims = map[string]*ratelimit.Bucket{}
+		}
+		b, ok := s.lims[ip]
+		if !ok {
+			if len(s.lims) > 10000 { // bound memory; dropping buckets only resets abusers' history
+				s.lims = map[string]*ratelimit.Bucket{}
+			}
+			b = ratelimit.New(120, 30)
+			s.lims[ip] = b
+		}
+		s.limMu.Unlock()
+		if !b.Allow() {
+			w.Header().Set("Retry-After", "5")
+			writeErr(w, http.StatusTooManyRequests, "rate_limited", "too many requests")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
