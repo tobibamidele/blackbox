@@ -1,0 +1,40 @@
+# BLACKBOX
+
+Forensics for Solana token crashes, built for the Superteam x CoinGecko *Long Tail* hackathon (Dec 1-15, 2026).
+Paste a token, reconstruct what happened from CoinGecko market data, let an agent explain it with cited
+evidence, find historical lookalikes, and publish the case on Solana where others can verify and challenge it.
+
+**Status: Phase 1 complete (data foundation).** Detectors, agent, lookalikes, Anchor program and UI follow the build plan.
+
+## Quick start
+```bash
+cp .env.example .env            # add CG_API_KEY (hackathon Analyst key)
+docker compose up -d postgres   # or point DATABASE_URL at your own Postgres 16
+make probe                      # verify what your key can access -> docs/coingecko-probe.md
+make api                        # http://localhost:8080/v1/health
+make worker                     # watchtower + job queue
+```
+Track a pool and ingest a window:
+```bash
+go run ./cmd/worker track  <POOL_ADDRESS>
+go run ./cmd/worker ingest <POOL_ADDRESS> -from 2026-12-01T00:00:00Z -to 2026-12-01T06:00:00Z
+```
+
+## Tests
+One end-to-end test drives ingest, storage, watchtower, job queue and HTTP API against a real Postgres and an in-process fake CoinGecko:
+```bash
+make test    # needs Postgres; set E2E_DATABASE_URL if it is not the local default
+```
+The fake follows CoinGecko's documented response shapes; `make probe` is what checks them against the live API.
+
+## Docs
+- [docs/API.md](docs/API.md): routes, methods, request/response shapes
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): packages and design decisions
+- [docs/coingecko-capabilities.md](docs/coingecko-capabilities.md): the CoinGecko endpoints and limits this relies on
+
+## Layout
+```
+cmd/api       HTTP API            cmd/worker  watchtower + jobs + operator commands
+cmd/probe     capability check    internal/   cg, store, ingest, watchtower, worker, httpapi, ratelimit, tf, config
+e2e/          end-to-end test     docs/       API, architecture, CoinGecko notes
+```

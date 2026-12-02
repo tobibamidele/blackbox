@@ -1,0 +1,35 @@
+# Local and single-VPS deployment. Secrets come from .env (see .env.example).
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: blackbox
+      POSTGRES_PASSWORD: blackbox
+      POSTGRES_DB: blackbox
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U blackbox"]
+      interval: 5s
+      retries: 10
+
+  api:
+    build: .
+    command: ["/app/api"]
+    env_file: .env
+    environment:
+      DATABASE_URL: postgres://blackbox:blackbox@postgres:5432/blackbox?sslmode=disable
+    depends_on:
+      postgres: { condition: service_healthy }
+    ports: ["8080:8080"]
+
+  worker:
+    build: .
+    command: ["/app/worker"]
+    env_file: .env
+    environment:
+      DATABASE_URL: postgres://blackbox:blackbox@postgres:5432/blackbox?sslmode=disable
+    depends_on:
+      postgres: { condition: service_healthy }
+
+volumes:
+  pgdata:
