@@ -66,4 +66,3 @@ func (d *DB) JobStatus(ctx context.Context, id int64) (status, lastErr string, a
 	err = d.QueryRowContext(ctx, `SELECT status, last_error, attempts FROM jobs WHERE id=$1`, id).Scan(&status, &le, &attempts)
 	return status, le.String, attempts, err
 }
-
