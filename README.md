@@ -4,7 +4,7 @@ Forensics for Solana token crashes, built for the Superteam x CoinGecko *Long Ta
 Paste a token, reconstruct what happened from CoinGecko market data, let an agent explain it with cited
 evidence, find historical lookalikes, and publish the case on Solana where others can verify and challenge it.
 
-**Status: Phase 1 complete (data foundation).** Detectors, agent, lookalikes, Anchor program and UI follow the build plan.
+**Status: Phases 1-2 complete (data foundation; detectors, investigations and the hashable evidence bundle).** The agent, lookalikes, Anchor program and UI follow the build plan.
 
 ## Quick start
 ```bash
@@ -14,7 +14,13 @@ make probe                      # verify what your key can access -> docs/coinge
 make api                        # http://localhost:8080/v1/health
 make worker                     # watchtower + job queue
 ```
-Track a pool and ingest a window:
+Investigate a crash (needs `make api` and `make worker` running):
+```bash
+curl -XPOST localhost:8080/v1/investigations -d '{"pool":"<POOL_ADDRESS>","auto":true}'
+curl localhost:8080/v1/investigations/<id>          # findings, skipped checks, bundle_hash
+curl -N localhost:8080/v1/investigations/<id>/stream   # live events
+```
+Track a pool and ingest a window by hand:
 ```bash
 go run ./cmd/worker track  <POOL_ADDRESS>
 go run ./cmd/worker ingest <POOL_ADDRESS> -from 2026-12-01T00:00:00Z -to 2026-12-01T06:00:00Z
@@ -30,6 +36,8 @@ The fake follows CoinGecko's documented response shapes; `make probe` is what ch
 ## Docs
 - [docs/API.md](docs/API.md): routes, methods, request/response shapes
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): packages and design decisions
+- [docs/DETECTORS.md](docs/DETECTORS.md): every detector, its inputs and thresholds
+- [docs/BUNDLE.md](docs/BUNDLE.md): the evidence bundle and how its hash is reproduced
 - [docs/coingecko-capabilities.md](docs/coingecko-capabilities.md): the CoinGecko endpoints and limits this relies on
 
 ## Layout

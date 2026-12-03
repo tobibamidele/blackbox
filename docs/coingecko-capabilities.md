@@ -1,5 +1,7 @@
 # CoinGecko capabilities (from documentation, Dec 1 2026)
 
+**Plan assumed: Analyst** (what hackathon builders receive): 500 requests/minute, 500k credits/month. Everything below is Analyst-tier or lower. `/v1/health` and `make probe` show the live limits; the probe prints `/key` so you can confirm the plan.
+
 This is what the code assumes, taken from CoinGecko's docs and changelog. `make probe` verifies it
 against your key and writes `docs/coingecko-probe.md` with real status codes, headers and samples.
 Where the two disagree, the probe wins: update this file and the single code location noted.

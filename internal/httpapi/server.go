@@ -15,6 +15,7 @@ import (
 
 	"github.com/tobibamidele/blackbox/internal/cg"
 	"github.com/tobibamidele/blackbox/internal/ingest"
+	"github.com/tobibamidele/blackbox/internal/investigate"
 	"github.com/tobibamidele/blackbox/internal/ratelimit"
 	"github.com/tobibamidele/blackbox/internal/store"
 )
@@ -24,12 +25,16 @@ var Version = "dev"
 
 // Server holds the API's dependencies.
 type Server struct {
-	DB         *store.DB
-	CG         *cg.Client
-	Ingest     *ingest.Service
-	Network    string
-	CORSOrigin string
-	Log        *slog.Logger
+	DB          *store.DB
+	CG          *cg.Client
+	Ingest      *ingest.Service
+	Investigate *investigate.Service
+	Network     string
+	CORSOrigin  string
+	Log         *slog.Logger
+
+	// Per-IP request limit; zero values mean 120 requests/minute with a burst of 30.
+	RatePerMin, Burst int
 
 	limMu sync.Mutex
 	lims  map[string]*ratelimit.Bucket
@@ -43,6 +48,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/trending", s.trending)
 	mux.HandleFunc("GET /v1/tokens/{mint}", s.token)
 	mux.HandleFunc("GET /v1/pools/{pool}/candles", s.candles)
+	mux.HandleFunc("POST /v1/investigations", s.createInvestigation)
+	mux.HandleFunc("GET /v1/investigations/{id}", s.getInvestigation)
+	mux.HandleFunc("GET /v1/investigations/{id}/stream", s.streamInvestigation)
+	mux.HandleFunc("GET /v1/investigations/{id}/evidence", s.investigationEvidence)
+	mux.HandleFunc("GET /v1/investigations/{id}/bundle", s.investigationBundle)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "not_found", "no such route")
 	})
@@ -92,6 +102,16 @@ type statusWriter struct {
 }
 
 func (w *statusWriter) WriteHeader(c int) { w.status = c; w.ResponseWriter.WriteHeader(c) }
+
+// Flush lets streaming handlers (SSE) flush through the logging wrapper.
+func (w *statusWriter) Flush() {
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+// Unwrap exposes the underlying writer to http.ResponseController.
+func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func (s *Server) logRequests(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -151,7 +171,11 @@ func (s *Server) throttle(next http.Handler) http.Handler {
 			if len(s.lims) > 10000 { // bound memory; dropping buckets only resets abusers' history
 				s.lims = map[string]*ratelimit.Bucket{}
 			}
-			b = ratelimit.New(120, 30)
+			rate, burst := s.RatePerMin, s.Burst
+			if rate == 0 {
+				rate, burst = 120, 30
+			}
+			b = ratelimit.New(rate, burst)
 			s.lims[ip] = b
 		}
 		s.limMu.Unlock()

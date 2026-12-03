@@ -18,6 +18,7 @@ import (
 	"github.com/tobibamidele/blackbox/internal/cg"
 	"github.com/tobibamidele/blackbox/internal/config"
 	"github.com/tobibamidele/blackbox/internal/ingest"
+	"github.com/tobibamidele/blackbox/internal/investigate"
 	"github.com/tobibamidele/blackbox/internal/store"
 	"github.com/tobibamidele/blackbox/internal/watchtower"
 	"github.com/tobibamidele/blackbox/internal/worker"
@@ -91,7 +92,8 @@ func run(log *slog.Logger) error {
 	}
 
 	wt := &watchtower.Watchtower{CG: client, DB: db, Ingest: ing, Network: cfg.Network, Every: cfg.WatchInterval, TokenEvery: cfg.TokenSnapshotEvery, Log: log}
-	w := &worker.Worker{DB: db, Ingest: ing, Log: log, Poll: 2 * time.Second}
+	inv := &investigate.Service{DB: db, Ingest: ing, Network: cfg.Network, Log: log}
+	w := &worker.Worker{DB: db, Ingest: ing, Investigate: inv, Log: log, Poll: 2 * time.Second}
 	log.Info("worker started", "network", cfg.Network, "watch_every", cfg.WatchInterval)
 	go wt.Run(ctx)
 	w.Run(ctx)

@@ -3,6 +3,7 @@ package e2e
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -17,6 +18,9 @@ import (
 // a 400 for liquidity events on unsupported DEXes, and a 401 without the API key header.
 type fakeCG struct {
 	*httptest.Server
+	// crashStart is when the scripted crash begins: liquidity is pulled 10 minutes earlier, then over
+	// 30 minutes price falls 60% on a volume burst with all-sell flow from two wallets.
+	crashStart time.Time
 	ohlcvCalls atomic.Int64
 	tradeCalls atomic.Int64
 }
@@ -35,7 +39,7 @@ var pools = map[string]struct{ mint, symbol, dex string }{
 }
 
 func newFakeCG() *fakeCG {
-	f := &fakeCG{}
+	f := &fakeCG{crashStart: time.Now().Add(-90 * time.Minute).Truncate(time.Minute)}
 	mux := http.NewServeMux()
 	const net = "/onchain/networks/solana"
 	// Pool routes share a prefix and Go's mux rejects the overlap between /pools/multi/{addrs} and
@@ -101,7 +105,7 @@ func newFakeCG() *fakeCG {
 		to, _ := strconv.ParseInt(r.URL.Query().Get("to"), 10, 64)
 		var prices [][]float64
 		for t := from - from%3600 + 3600; t <= to; t += 3600 {
-			prices = append(prices, []float64{float64(t * 1000), 150 + float64(t%7)})
+			prices = append(prices, []float64{float64(t * 1000), 150 * (1 + 0.01*math.Sin(float64(t)/2100))})
 		}
 		write(w, map[string]any{"prices": prices})
 	})
@@ -147,8 +151,35 @@ func included(addr string) []any {
 		"attributes": map[string]any{"address": p.mint, "name": "Token " + p.symbol, "symbol": p.symbol, "decimals": 6}}}
 }
 
+// price is the scripted pool price: flat with a small wobble (so returns have variance), a 60% fall over 30 minutes
+// from crashStart, then a flat floor.
+func (f *fakeCG) price(ts int64) float64 {
+	cs := f.crashStart.Unix()
+	wobble := 0.01 * math.Sin(float64(ts)/1900)
+	switch {
+	case ts < cs:
+		return 1 + wobble
+	case ts < cs+1800:
+		return 1 + wobble - 0.6*float64(ts-cs)/1800
+	default:
+		return 0.4 + wobble
+	}
+}
+
+// volRate is the scripted volume in USD per hour: 600 normally, 20000 during the crash, 1500 for the hour after.
+func (f *fakeCG) volRate(ts int64) float64 {
+	cs := f.crashStart.Unix()
+	switch {
+	case ts >= cs && ts < cs+1800:
+		return 20000
+	case ts >= cs+1800 && ts < cs+5400:
+		return 1500
+	}
+	return 600
+}
+
 // ohlcv returns newest-first candles ending at before_timestamp, with every 7th candle missing
-// (no swaps in that interval) and history ending 30 days back.
+// (no swaps in that interval) and history ending 30 days back. Values come from price and volRate.
 func (f *fakeCG) ohlcv(w http.ResponseWriter, r *http.Request, _ string, tfName string) {
 	f.ohlcvCalls.Add(1)
 	q := r.URL.Query()
@@ -171,30 +202,42 @@ func (f *fakeCG) ohlcv(w http.ResponseWriter, r *http.Request, _ string, tfName 
 		if (ts/step)%7 == 0 {
 			continue
 		}
-		price := 1 + float64(ts%1000)/1000
-		list = append(list, []float64{float64(ts), price, price * 1.01, price * 0.99, price, 100 + float64(ts%50)})
+		o, c := f.price(ts), f.price(ts+step)
+		h, l, v := math.Max(o, c), math.Min(o, c), 0.0
+		for m := ts; m < ts+step; m += 60 {
+			p := f.price(m)
+			h, l = math.Max(h, p), math.Min(l, p)
+			v += f.volRate(m) / 60
+		}
+		list = append(list, []float64{float64(ts), o, h * 1.002, l * 0.998, c, v})
 	}
 	write(w, map[string]any{"data": map[string]any{"attributes": map[string]any{"ohlcv_list": list}}})
 }
 
-// trades serves one swap every two minutes in [from, to], 40 per page, cursor = next offset.
+// trades serves one swap per minute in [from, to], 40 per page, cursor = next offset. During the crash every
+// trade is a large sell from one of two wallets; otherwise small alternating trades from nine wallets.
 // Every 25th trade is flagged anomalous.
 func (f *fakeCG) trades(w http.ResponseWriter, r *http.Request) {
 	f.tradeCalls.Add(1)
 	q := r.URL.Query()
 	from, _ := time.Parse("2006-01-02T15:04", q.Get("from"))
 	to, _ := time.Parse("2006-01-02T15:04", q.Get("to"))
+	cs := f.crashStart.Unix()
 	var all []map[string]any
-	for ts := to.Unix() - to.Unix()%120; ts >= from.Unix(); ts -= 120 { // newest first
-		i := ts / 120
-		kind := "buy"
+	for ts := to.Unix() - to.Unix()%60; ts >= from.Unix(); ts -= 60 { // newest first
+		i := ts / 60
+		crash := ts >= cs && ts < cs+1800
+		kind, vol, wallet := "buy", "20", i%9
 		if i%2 == 0 {
 			kind = "sell"
 		}
+		if crash {
+			kind, vol, wallet = "sell", "800", i%2
+		}
 		all = append(all, map[string]any{"id": fmt.Sprintf("tr_%d", ts), "attributes": map[string]any{
-			"block_number": ts / 400, "tx_hash": fmt.Sprintf("sig%d", ts), "tx_from_address": fmt.Sprintf("Wallet%d", i%9),
+			"block_number": ts / 400, "tx_hash": fmt.Sprintf("sig%d", ts), "tx_from_address": fmt.Sprintf("Wallet%d", wallet),
 			"from_token_amount": "1000", "to_token_amount": "2000", "price_from_in_usd": "0.0100", "price_to_in_usd": "0.0110",
-			"block_timestamp": time.Unix(ts, 0).UTC().Format(time.RFC3339), "kind": kind, "volume_in_usd": "21.5", "is_anomalous": i%25 == 0}})
+			"block_timestamp": time.Unix(ts, 0).UTC().Format(time.RFC3339), "kind": kind, "volume_in_usd": vol, "is_anomalous": i%25 == 0}})
 	}
 	off, _ := strconv.Atoi(q.Get("cursor"))
 	end := min(off+40, len(all))
@@ -205,23 +248,32 @@ func (f *fakeCG) trades(w http.ResponseWriter, r *http.Request) {
 	write(w, map[string]any{"data": all[min(off, len(all)):end], "meta": map[string]any{"next_cursor": next}})
 }
 
-// liquidity serves 5 events newest first, 2 per page. Only pumpswap pools are supported.
+// liquidity serves 5 events newest first, 2 per page. Liquidity worth $150k is removed 10 minutes before the
+// crash and $60k two minutes after it begins; older adds give the pool prior-week liquidity.
+// Only pumpswap pools are supported.
 func (f *fakeCG) liquidity(w http.ResponseWriter, r *http.Request, addr string) {
 	if pools[addr].dex != "pumpswap" {
 		http.Error(w, `{"error":"liquidity events are not supported for this pool's dex"}`, 400)
 		return
 	}
 	off, _ := strconv.Atoi(r.URL.Query().Get("cursor"))
+	type ev struct {
+		id, kind string
+		at       time.Time
+		usd      string
+	}
+	evs := []ev{
+		{"le_5", "remove", f.crashStart.Add(2 * time.Minute), "60000"},
+		{"le_4", "remove", f.crashStart.Add(-10 * time.Minute), "150000"},
+		{"le_3", "add", time.Now().Add(-20 * time.Hour), "5000"},
+		{"le_2", "add", time.Now().Add(-72 * time.Hour), "20000"},
+		{"le_1", "add", time.Now().Add(-5 * 24 * time.Hour), "30000"},
+	}
 	var all []map[string]any
-	for h := 1; h <= 5; h++ {
-		kind := "remove"
-		if h%2 == 0 {
-			kind = "add"
-		}
-		ts := time.Now().Add(-time.Duration(h) * time.Hour).UTC()
-		all = append(all, map[string]any{"id": fmt.Sprintf("le_%d", h), "attributes": map[string]any{
-			"block_number": 1000 + h, "tx_hash": fmt.Sprintf("lesig%d", h), "tx_from_address": "LP1", "block_timestamp": ts.Format(time.RFC3339),
-			"kind": kind, "volume_in_usd": "5000", "base_token_amount": "1000", "quote_token_amount": "10"}})
+	for i, e := range evs {
+		all = append(all, map[string]any{"id": e.id, "attributes": map[string]any{
+			"block_number": 1000 + i, "tx_hash": "lesig_" + e.id, "tx_from_address": "LP1", "block_timestamp": e.at.UTC().Format(time.RFC3339),
+			"kind": e.kind, "volume_in_usd": e.usd, "base_token_amount": "1000", "quote_token_amount": "10"}})
 	}
 	end := min(off+2, len(all))
 	next := ""

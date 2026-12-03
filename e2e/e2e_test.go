@@ -5,7 +5,9 @@
 package e2e
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -18,9 +20,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tobibamidele/blackbox/internal/canonjson"
 	"github.com/tobibamidele/blackbox/internal/cg"
 	"github.com/tobibamidele/blackbox/internal/httpapi"
 	"github.com/tobibamidele/blackbox/internal/ingest"
+	"github.com/tobibamidele/blackbox/internal/investigate"
 	"github.com/tobibamidele/blackbox/internal/store"
 	"github.com/tobibamidele/blackbox/internal/watchtower"
 	"github.com/tobibamidele/blackbox/internal/worker"
@@ -94,8 +98,8 @@ func TestPipeline(t *testing.T) {
 		t.Errorf("liquidity events: got %d, want 5 (cursor paging across 3 pages)", cov.Sources["liquidity_events"].Count)
 	}
 	trades := count(t, db, `SELECT count(*) FROM trades WHERE pool=$1`, poolA)
-	if trades < 80 || trades != cov.Sources["trades"].Count {
-		t.Errorf("trades stored %d, coverage says %d, want ~90 across several pages", trades, cov.Sources["trades"].Count)
+	if trades < 150 || trades != cov.Sources["trades"].Count {
+		t.Errorf("trades stored %d, coverage says %d, want ~180 across several pages", trades, cov.Sources["trades"].Count)
 	}
 	if n := count(t, db, `SELECT count(*) FROM trades WHERE pool=$1 AND anomalous`, poolA); n == 0 {
 		t.Error("anomalous trades were not flagged")
@@ -136,8 +140,9 @@ func TestPipeline(t *testing.T) {
 	if n := count(t, db, `SELECT count(*) FROM pool_snapshots WHERE reserve_usd=250000.5`); n != 2 {
 		t.Errorf("pool snapshots: %d, want 2", n)
 	}
-	if n := count(t, db, `SELECT count(*) FROM token_snapshots WHERE holders_count=1234 AND top10_pct=41.5 AND top_holders IS NOT NULL AND holders_chart IS NOT NULL`); n != 2 {
-		t.Errorf("token snapshots: %d, want 2 (not duplicated by the tick, they are fresh)", n)
+	// Window ingests snapshot the token too (once per second at most), so count tokens, not rows.
+	if n := count(t, db, `SELECT count(DISTINCT mint) FROM token_snapshots WHERE holders_count=1234 AND top10_pct=41.5 AND top_holders IS NOT NULL AND holders_chart IS NOT NULL`); n != 2 {
+		t.Errorf("tokens with full snapshots: %d, want 2", n)
 	}
 
 	// 4. Job queue: a good job completes, a bad one is requeued with its error recorded.
@@ -157,7 +162,7 @@ func TestPipeline(t *testing.T) {
 	}
 
 	// 5. HTTP API.
-	srv := &httpapi.Server{DB: db, CG: client, Ingest: ing, Network: "solana", Log: log}
+	srv := &httpapi.Server{DB: db, CG: client, Ingest: ing, Network: "solana", Log: log, RatePerMin: 100000, Burst: 1000}
 	api := httptest.NewServer(srv.Handler())
 	defer api.Close()
 	get := func(path string, want int, out any) {
@@ -249,6 +254,158 @@ func TestPipeline(t *testing.T) {
 	if apiErr.Error.Code != "not_found" {
 		t.Errorf("error shape: %+v", apiErr)
 	}
+	// 6. Investigation: create -> worker -> findings -> evidence -> bundle -> stream.
+	srv.Investigate = &investigate.Service{DB: db, Ingest: ing, Network: "solana", Log: log}
+	w.Investigate = srv.Investigate
+	post := func(path, body string, want int, out any) {
+		t.Helper()
+		resp, err := http.Post(api.URL+path, "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != want {
+			t.Fatalf("POST %s: status %d, want %d: %s", path, resp.StatusCode, want, raw)
+		}
+		if out != nil {
+			if err := json.Unmarshal(raw, out); err != nil {
+				t.Fatalf("POST %s: %v: %s", path, err, raw)
+			}
+		}
+	}
+	toT := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
+	fromT := toT.Add(-3 * time.Hour)
+	reqBody := fmt.Sprintf(`{"pool":%q,"window_start":%q,"window_end":%q}`, poolA, fromT.Format(time.RFC3339), toT.Format(time.RFC3339))
+	var created, again struct {
+		ID       string
+		Status   string
+		Existing bool
+	}
+	post("/v1/investigations", reqBody, 202, &created)
+	post("/v1/investigations", reqBody, 202, &again)
+	if created.Status != "queued" || created.Existing || !again.Existing || again.ID != created.ID {
+		t.Errorf("create/idempotency: first %+v, repeat %+v", created, again)
+	}
+	post("/v1/investigations", fmt.Sprintf(`{"pool":%q,"window_start":%q,"window_end":%q}`, poolA, toT.Add(-time.Minute).Format(time.RFC3339), toT.Format(time.RFC3339)), 400, nil)
+	post("/v1/investigations", `{"pool":"x","bogus":1}`, 400, nil)
+	post("/v1/investigations", `{}`, 400, nil)
+	get("/v1/investigations/not-a-uuid", 404, nil)
+
+	if found, err := w.RunOnce(ctx); err != nil || !found {
+		t.Fatalf("investigation job: found=%v err=%v", found, err)
+	}
+	type findingView struct {
+		ID, Kind     string
+		Measured     bool
+		Observations []string
+		Metrics      map[string]any
+	}
+	var inv struct {
+		Status     string
+		Error      *string
+		BundleHash *string `json:"bundle_hash"`
+		Findings   []findingView
+		Skipped    []struct{ Kind, Reason string }
+	}
+	get("/v1/investigations/"+created.ID, 200, &inv)
+	if inv.Status != "ready" {
+		t.Fatalf("investigation status %q, error %v", inv.Status, inv.Error)
+	}
+	byKind := map[string]findingView{}
+	for _, f := range inv.Findings {
+		byKind[f.Kind] = f
+	}
+	for _, k := range []string{"price_crash", "volume_spike", "liquidity_removal", "sell_pressure", "liquidity_price_ordering", "market_relative", "token_context", "data_quality"} {
+		if _, ok := byKind[k]; !ok {
+			t.Errorf("missing finding %q; got %d findings, skipped %+v", k, len(inv.Findings), inv.Skipped)
+		}
+	}
+	num := func(f findingView, key string) float64 { v, _ := f.Metrics[key].(float64); return v }
+	if d := num(byKind["price_crash"], "depth_pct"); d < 50 {
+		t.Errorf("crash depth %.1f%%, want >= 50", d)
+	}
+	if m := num(byKind["volume_spike"], "multiple_of_baseline"); m < 10 {
+		t.Errorf("volume multiple %.1f, want >= 10", m)
+	}
+	if !byKind["liquidity_removal"].Measured || num(byKind["liquidity_removal"], "removed_usd") < 200000 {
+		t.Errorf("liquidity removal: %+v", byKind["liquidity_removal"])
+	}
+	if first, _ := byKind["liquidity_price_ordering"].Metrics["liquidity_first"].(bool); !first {
+		t.Errorf("liquidity was pulled before price fell; ordering finding says %+v", byKind["liquidity_price_ordering"].Metrics)
+	}
+	if s := num(byKind["sell_pressure"], "top5_sell_share"); s < 0.9 {
+		t.Errorf("top-5 sell share %.2f, want ~1 (two wallets sold everything)", s)
+	}
+	if c, _ := byKind["market_relative"].Metrics["classification"].(string); c != "token_specific" {
+		t.Errorf("market-relative classification %q, want token_specific", c)
+	}
+	skipped := map[string]string{}
+	for _, s := range inv.Skipped {
+		skipped[s.Kind] = s.Reason
+	}
+	for _, k := range []string{"reserve_drop", "holder_drain", "holder_concentration_shift"} {
+		if skipped[k] == "" {
+			t.Errorf("%s should be skipped with a reason, skipped=%v", k, skipped)
+		}
+	}
+
+	// Evidence: a finding's observations resolve to raw rows.
+	var evd struct {
+		Observations []struct{ ID, Kind string }
+		Missing      []string
+	}
+	get("/v1/investigations/"+created.ID+"/evidence?finding="+byKind["price_crash"].ID, 200, &evd)
+	if len(evd.Observations) != 2 || evd.Observations[0].Kind != "candle" || len(evd.Missing) != 0 {
+		t.Errorf("crash evidence: %+v", evd)
+	}
+	get("/v1/investigations/"+created.ID+"/evidence?finding=nope", 404, nil)
+	get("/v1/investigations/"+created.ID+"/evidence", 400, nil)
+
+	// Bundle: canonical bytes whose SHA-256 is the recorded hash.
+	resp, err := http.Get(api.URL + "/v1/investigations/" + created.ID + "/bundle")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundle, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	sum := sha256.Sum256(bundle)
+	if got := fmt.Sprintf("%x", sum[:]); inv.BundleHash == nil || got != *inv.BundleHash || got != resp.Header.Get("X-Bundle-SHA256") {
+		t.Errorf("bundle hash %s, recorded %v, header %s", got, inv.BundleHash, resp.Header.Get("X-Bundle-SHA256"))
+	}
+	if again, err := canonjson.Canonicalize(bundle); err != nil || !bytes.Equal(again, bundle) {
+		t.Errorf("bundle is not canonical JSON (err %v)", err)
+	}
+	var bd struct {
+		Schema       string
+		Datasets     map[string]struct{ Count int }
+		Observations []struct{ ID string }
+	}
+	if err := json.Unmarshal(bundle, &bd); err != nil || bd.Schema != "blackbox.bundle/1" || bd.Datasets["trades"].Count < 150 || len(bd.Observations) == 0 {
+		t.Errorf("bundle content: err=%v %+v", err, bd.Schema)
+	}
+
+	// Stream: every finding is replayed, then done.
+	resp, err = http.Get(api.URL + "/v1/investigations/" + created.ID + "/stream")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sse, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if n := strings.Count(string(sse), "event: finding"); n != len(inv.Findings) || !strings.Contains(string(sse), "event: done") || !strings.Contains(string(sse), `"status":"ready"`) {
+		t.Errorf("stream: status %d, %d finding events (want %d), done=%v, body %.300q", resp.StatusCode, n, len(inv.Findings), strings.Contains(string(sse), "event: done"), sse)
+	}
+
+	// Auto window finds the crash on its own.
+	var auto struct {
+		ID          string
+		WindowStart time.Time `json:"window_start"`
+	}
+	post("/v1/investigations", fmt.Sprintf(`{"pool":%q,"auto":true}`, poolA), 202, &auto)
+	if auto.ID == "" || !auto.WindowStart.Before(fake.crashStart) {
+		t.Errorf("auto window starts %s, want before the crash at %s", auto.WindowStart, fake.crashStart)
+	}
+
 }
 
 // TestBadKey confirms an invalid API key surfaces as an upstream error, not a crash or empty result.

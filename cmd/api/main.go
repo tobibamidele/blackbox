@@ -15,6 +15,7 @@ import (
 	"github.com/tobibamidele/blackbox/internal/config"
 	"github.com/tobibamidele/blackbox/internal/httpapi"
 	"github.com/tobibamidele/blackbox/internal/ingest"
+	"github.com/tobibamidele/blackbox/internal/investigate"
 	"github.com/tobibamidele/blackbox/internal/store"
 )
 
@@ -44,9 +45,10 @@ func main() {
 	}
 
 	client := cg.New(cg.Options{BaseURL: cfg.CGBaseURL, APIKey: cfg.CGAPIKey, AuthHeader: cfg.CGAuthHeader, RatePerMin: cfg.CGRatePerMin, Logger: log})
+	ing := &ingest.Service{CG: client, DB: db, Network: cfg.Network, Log: log}
 	srv := &httpapi.Server{
-		DB: db, CG: client, Network: cfg.Network, CORSOrigin: cfg.CORSOrigin, Log: log,
-		Ingest: &ingest.Service{CG: client, DB: db, Network: cfg.Network, Log: log},
+		DB: db, CG: client, Network: cfg.Network, CORSOrigin: cfg.CORSOrigin, Log: log, Ingest: ing,
+		Investigate: &investigate.Service{DB: db, Ingest: ing, Network: cfg.Network, Log: log},
 	}
 	hs := &http.Server{Addr: cfg.HTTPAddr, Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	go func() {

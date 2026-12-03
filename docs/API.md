@@ -1,4 +1,4 @@
-# HTTP API (Phase 1)
+# HTTP API (Phases 1-2)
 
 Base path `/v1`. JSON only. Every error has the shape:
 
@@ -63,4 +63,4 @@ worker track POOL                                   add a pool to the watchtower
 ```
 
 ## Coming in later phases
-Investigations (`POST /v1/investigations`, SSE stream, evidence, similar events, bundle), publishing (`publish/prepare`, `publish/confirm`), case registry and challenges. They are specified in the build plan and land with their features.
+Agent report and `similar` events, publishing (`publish/prepare`, `publish/confirm`), case registry and challenges. They are specified in the build plan and land with their features.

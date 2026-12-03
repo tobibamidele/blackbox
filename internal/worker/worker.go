@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/tobibamidele/blackbox/internal/ingest"
+	"github.com/tobibamidele/blackbox/internal/investigate"
 	"github.com/tobibamidele/blackbox/internal/store"
 )
 
@@ -25,10 +26,11 @@ type IngestWindowPayload struct {
 
 // Worker polls the job queue.
 type Worker struct {
-	DB     *store.DB
-	Ingest *ingest.Service
-	Log    *slog.Logger
-	Poll   time.Duration
+	DB          *store.DB
+	Ingest      *ingest.Service
+	Investigate *investigate.Service
+	Log         *slog.Logger
+	Poll        time.Duration
 }
 
 // RunOnce claims and executes one job. It reports whether a job was found.
@@ -57,6 +59,12 @@ func (w *Worker) handle(ctx context.Context, j *store.Job) error {
 		}
 		_, err := w.Ingest.Window(ctx, p.Pool, p.From, p.To)
 		return err
+	case investigate.JobKind:
+		var p investigate.Payload
+		if err := json.Unmarshal(j.Payload, &p); err != nil {
+			return fmt.Errorf("bad payload: %w", err)
+		}
+		return w.Investigate.Run(ctx, p.InvestigationID)
 	default:
 		return fmt.Errorf("unknown job kind %q", j.Kind)
 	}
