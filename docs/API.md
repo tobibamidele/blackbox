@@ -63,4 +63,4 @@ worker track POOL                                   add a pool to the watchtower
 ```
 
 ## Coming in later phases
-Agent report and `similar` events, publishing (`publish/prepare`, `publish/confirm`), case registry and challenges. They are specified in the build plan and land with their features.
+`similar` events, publishing (`publish/prepare`, `publish/confirm`), case registry and challenges. They are specified in the build plan and land with their features.

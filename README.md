@@ -4,7 +4,7 @@ Forensics for Solana token crashes, built for the Superteam x CoinGecko *Long Ta
 Paste a token, reconstruct what happened from CoinGecko market data, let an agent explain it with cited
 evidence, find historical lookalikes, and publish the case on Solana where others can verify and challenge it.
 
-**Status: Phases 1-2 complete (data foundation; detectors, investigations and the hashable evidence bundle).** The agent, lookalikes, Anchor program and UI follow the build plan.
+**Status: Phases 1-3 complete (data foundation; detectors and evidence bundle; provider-agnostic investigation agent with a verifier).** Lookalikes, the Anchor program and the UI follow the build plan.
 
 ## Quick start
 ```bash
@@ -12,8 +12,9 @@ cp .env.example .env            # add CG_API_KEY (hackathon Analyst key)
 docker compose up -d postgres   # or point DATABASE_URL at your own Postgres 16
 make probe                      # verify what your key can access -> docs/coingecko-probe.md
 make api                        # http://localhost:8080/v1/health
-make worker                     # watchtower + job queue
+make worker                     # watchtower + job queue (+ agent if an LLM is configured)
 ```
+To get cited reports, set `LLM_PROVIDER`, `LLM_API_KEY` and `LLM_MODEL` in `.env` (Anthropic, OpenRouter, OpenAI, Gemini or any OpenAI-compatible server; see [docs/AGENT.md](docs/AGENT.md)).
 Investigate a crash (needs `make api` and `make worker` running):
 ```bash
 curl -XPOST localhost:8080/v1/investigations -d '{"pool":"<POOL_ADDRESS>","auto":true}'
@@ -37,6 +38,7 @@ The fake follows CoinGecko's documented response shapes; `make probe` is what ch
 - [docs/API.md](docs/API.md): routes, methods, request/response shapes
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): packages and design decisions
 - [docs/DETECTORS.md](docs/DETECTORS.md): every detector, its inputs and thresholds
+- [docs/AGENT.md](docs/AGENT.md): the agent, supported LLM providers and what the verifier enforces
 - [docs/BUNDLE.md](docs/BUNDLE.md): the evidence bundle and how its hash is reproduced
 - [docs/coingecko-capabilities.md](docs/coingecko-capabilities.md): the CoinGecko endpoints and limits this relies on
 

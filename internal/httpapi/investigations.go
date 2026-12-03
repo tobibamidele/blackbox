@@ -124,11 +124,14 @@ func (s *Server) getInvestigation(w http.ResponseWriter, r *http.Request) {
 	resp := map[string]any{
 		"id": inv.ID, "status": inv.Status, "error": nilIfEmpty(inv.Error), "pool": inv.Pool, "token_mint": inv.TokenMint,
 		"window_start": inv.From.UTC(), "window_end": inv.To.UTC(), "findings": out,
-		"coverage": rawOrNil(inv.Coverage), "report": rawOrNil(inv.Report), "bundle_hash": nil,
+		"coverage": rawOrNil(inv.Coverage), "report": rawOrNil(inv.Report), "bundle_hash": nil, "report_hash": nil,
 		"created_at": inv.CreatedAt.UTC(), "episodes": []any{}, "skipped": []any{}, "detector_version": nil,
 	}
 	if len(inv.BundleHash) > 0 {
 		resp["bundle_hash"] = fmt.Sprintf("%x", inv.BundleHash)
+	}
+	if len(inv.ReportHash) > 0 {
+		resp["report_hash"] = fmt.Sprintf("%x", inv.ReportHash)
 	}
 	if len(inv.Detection) > 0 {
 		var d struct {

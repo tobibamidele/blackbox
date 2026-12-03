@@ -24,6 +24,8 @@
 | `internal/worker` | Runs queued jobs with retry and dead-lettering. |
 | `internal/detect` | Deterministic detectors over loaded evidence, findings with evidence references, episodes. See [DETECTORS.md](DETECTORS.md). |
 | `internal/investigate` | Loads evidence from Postgres, builds row views and dataset digests, creates and runs investigations (ingest, detect, bundle). |
+| `internal/agent` | Tool-calling investigation loop and the deterministic report verifier. See [AGENT.md](AGENT.md). |
+| `internal/llm` | Provider-neutral tool-calling interface with Anthropic, OpenAI-compatible (OpenRouter, OpenAI) and Gemini adapters. |
 | `internal/canonjson` | RFC 8785 canonical JSON and hashing. |
 | `internal/httpapi` | Routes, JSON errors, SSE, CORS, per-IP throttling, recovery. |
 
@@ -37,7 +39,7 @@
 
 ## Investigation flow
 `POST /v1/investigations` -> row in `investigations` plus an `investigate` job -> worker: status `ingesting` (window ingest, coverage saved) -> `detecting`
-(load evidence, run detectors, save findings) -> bundle built, canonicalised and hashed -> `ready`. Every transition and finding is appended to
+(load evidence, run detectors, save findings) -> bundle built, canonicalised and hashed -> `investigating` (agent, if configured) -> `ready`. Every transition and finding is appended to
 `investigation_events`, which the SSE endpoint tails (resumable by event id). A failed stage sets `failed` and the job queue retries; ingest is idempotent.
 
 ## Observation references
@@ -45,4 +47,4 @@ Findings cite raw rows by stable string references (`candle:m1:1764590400`, `tra
 so the same reference means the same row in the bundle, the evidence endpoint and, later, the agent's report and the on-chain commitment.
 
 ## Next phases
-Agent with verifier -> lookalike matching -> Anchor program -> frontend. See the build plan.
+Lookalike matching -> Anchor program -> frontend. See the build plan.

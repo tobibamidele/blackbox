@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/tobibamidele/blackbox/internal/canonjson"
 	"github.com/tobibamidele/blackbox/internal/detect"
 	"github.com/tobibamidele/blackbox/internal/ingest"
 	"github.com/tobibamidele/blackbox/internal/store"
@@ -43,6 +44,11 @@ type Service struct {
 	Ingest  *ingest.Service
 	Network string
 	Log     *slog.Logger
+
+	// Analyst writes the cited report after detection. Nil means no agent is configured.
+	Analyst Analyst
+	// AnalystTimeout bounds the agent run; zero means 4 minutes.
+	AnalystTimeout time.Duration
 }
 
 // Create validates the window, reuses an identical recent investigation if there is one, and otherwise
@@ -181,9 +187,51 @@ func (s *Service) Run(ctx context.Context, id string) error {
 	if err := s.DB.SaveBundle(ctx, id, canonical, hash[:]); err != nil {
 		return fail("save bundle", err)
 	}
-	// Phase 3 inserts the agent step (status "investigating") between bundle and ready.
-	if err := s.DB.SetStatus(ctx, id, store.StatusReady, ""); err != nil {
+	hashHex := fmt.Sprintf("%x", hash[:])
+	if s.Analyst == nil {
+		if err := s.DB.SetStatus(ctx, id, store.StatusReady, ""); err != nil {
+			return err
+		}
+		return s.DB.AppendEvent(ctx, id, "done", map[string]any{"bundle_hash": hashHex, "report": false, "reason": "no agent configured"})
+	}
+	return s.analyze(ctx, inv, loaded, res, hashHex)
+}
+
+// analyze runs the agent and stores its verified report. Agent failures never fail the investigation:
+// findings and the bundle are already saved, so the status becomes report_failed and the reason is recorded.
+func (s *Service) analyze(ctx context.Context, inv *store.Investigation, loaded *Loaded, res detect.Result, hashHex string) error {
+	id := inv.ID
+	if err := s.DB.SetStatus(ctx, id, store.StatusInvestigating, ""); err != nil {
 		return err
 	}
-	return s.DB.AppendEvent(ctx, id, "done", map[string]any{"bundle_hash": fmt.Sprintf("%x", hash[:])})
+	timeout := s.AnalystTimeout
+	if timeout == 0 {
+		timeout = 4 * time.Minute
+	}
+	actx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	emit := func(kind string, data any) {
+		if err := s.DB.AppendEvent(context.WithoutCancel(ctx), id, kind, data); err != nil {
+			s.Log.Warn("append event", "id", id, "err", err)
+		}
+	}
+	report, err := s.Analyst.Analyze(actx, AnalystInput{Inv: inv, Loaded: loaded, Result: res, BundleHash: hashHex, Emit: emit})
+	if err == nil {
+		var canonical []byte
+		if canonical, err = canonjson.Canonicalize(report); err == nil {
+			rh := canonjson.Hash(canonical)
+			if err = s.DB.SaveReport(ctx, id, canonical, rh[:]); err == nil {
+				emit("report", json.RawMessage(canonical))
+				if err = s.DB.SetStatus(ctx, id, store.StatusReady, ""); err == nil {
+					return s.DB.AppendEvent(ctx, id, "done", map[string]any{"bundle_hash": hashHex, "report": true, "report_hash": fmt.Sprintf("%x", rh[:])})
+				}
+			}
+		}
+	}
+	msg := err.Error()
+	s.Log.Warn("report failed", "id", id, "err", err)
+	if serr := s.DB.SetStatus(context.WithoutCancel(ctx), id, store.StatusReportFailed, msg); serr != nil {
+		return serr
+	}
+	return s.DB.AppendEvent(context.WithoutCancel(ctx), id, "done", map[string]any{"bundle_hash": hashHex, "report": false, "error": msg})
 }

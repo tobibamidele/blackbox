@@ -15,10 +15,12 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/tobibamidele/blackbox/internal/agent"
 	"github.com/tobibamidele/blackbox/internal/cg"
 	"github.com/tobibamidele/blackbox/internal/config"
 	"github.com/tobibamidele/blackbox/internal/ingest"
 	"github.com/tobibamidele/blackbox/internal/investigate"
+	"github.com/tobibamidele/blackbox/internal/llm"
 	"github.com/tobibamidele/blackbox/internal/store"
 	"github.com/tobibamidele/blackbox/internal/watchtower"
 	"github.com/tobibamidele/blackbox/internal/worker"
@@ -93,6 +95,16 @@ func run(log *slog.Logger) error {
 
 	wt := &watchtower.Watchtower{CG: client, DB: db, Ingest: ing, Network: cfg.Network, Every: cfg.WatchInterval, TokenEvery: cfg.TokenSnapshotEvery, Log: log}
 	inv := &investigate.Service{DB: db, Ingest: ing, Network: cfg.Network, Log: log}
+	if cfg.LLM.Enabled() {
+		model, err := llm.New(cfg.LLM)
+		if err != nil {
+			return err
+		}
+		inv.Analyst = &agent.Agent{LLM: model, Log: log}
+		log.Info("agent enabled", "provider", model.Name(), "model", model.Model())
+	} else {
+		log.Info("agent disabled: set LLM_PROVIDER and LLM_API_KEY to enable cited reports")
+	}
 	w := &worker.Worker{DB: db, Ingest: ing, Investigate: inv, Log: log, Poll: 2 * time.Second}
 	log.Info("worker started", "network", cfg.Network, "watch_every", cfg.WatchInterval)
 	go wt.Run(ctx)
