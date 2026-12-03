@@ -138,6 +138,12 @@ func (d *DB) SaveBundle(ctx context.Context, id string, bundle json.RawMessage, 
 	return err
 }
 
+// SaveReport stores the agent's verified report and its canonical hash.
+func (d *DB) SaveReport(ctx context.Context, id string, report json.RawMessage, hash []byte) error {
+	_, err := d.ExecContext(ctx, `UPDATE investigations SET report=$2, report_hash=$3, updated_at=now() WHERE id=$1`, id, string(report), hash)
+	return err
+}
+
 // Findings returns an investigation's findings ordered by start time then severity.
 func (d *DB) Findings(ctx context.Context, id string) ([]Finding, error) {
 	rows, err := d.QueryContext(ctx, `SELECT id, kind, start_ts, end_ts, severity, measured, summary, metrics, observations

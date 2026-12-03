@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/tobibamidele/blackbox/internal/llm"
 )
 
 // Config is the full runtime configuration shared by the api, worker and probe binaries.
@@ -27,6 +29,9 @@ type Config struct {
 
 	WatchInterval      time.Duration
 	TokenSnapshotEvery time.Duration
+
+	// LLM configures the investigation agent. If not Enabled(), investigations stop at findings and the bundle.
+	LLM llm.Config
 }
 
 // Load reads configuration. DATABASE_URL is required; CG_API_KEY is required by callers that talk to CoinGecko.
@@ -42,6 +47,7 @@ func Load() (Config, error) {
 		CORSOrigin:         getenv("CORS_ORIGIN", "*"),
 		WatchInterval:      getdur("WATCH_INTERVAL", 60*time.Second),
 		TokenSnapshotEvery: getdur("TOKEN_SNAPSHOT_EVERY", time.Hour),
+		LLM:                llm.ConfigFromEnv(os.Getenv),
 	}
 	n, err := strconv.Atoi(getenv("CG_RATE_PER_MIN", "450"))
 	if err != nil || n <= 0 {
