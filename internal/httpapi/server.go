@@ -49,6 +49,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/tokens/{mint}", s.token)
 	mux.HandleFunc("GET /v1/pools/{pool}/candles", s.candles)
 	mux.HandleFunc("POST /v1/investigations", s.createInvestigation)
+	mux.HandleFunc("GET /v1/investigations", s.listInvestigations)
 	mux.HandleFunc("GET /v1/investigations/{id}", s.getInvestigation)
 	mux.HandleFunc("GET /v1/investigations/{id}/stream", s.streamInvestigation)
 	mux.HandleFunc("GET /v1/investigations/{id}/evidence", s.investigationEvidence)

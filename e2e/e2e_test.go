@@ -396,6 +396,21 @@ func TestPipeline(t *testing.T) {
 		t.Errorf("stream: status %d, %d finding events (want %d), done=%v, body %.300q", resp.StatusCode, n, len(inv.Findings), strings.Contains(string(sse), "event: done"), sse)
 	}
 
+	// Recent investigations list for the home screen.
+	var list struct {
+		Investigations []struct {
+			ID         string
+			Symbol     string
+			Findings   int
+			CrashDepth *float64 `json:"crash_depth_pct"`
+		}
+	}
+	get("/v1/investigations?limit=5", 200, &list)
+	if len(list.Investigations) == 0 || list.Investigations[0].Findings == 0 || list.Investigations[0].Symbol == "" {
+		t.Errorf("investigation list: %+v", list.Investigations)
+	}
+	get("/v1/investigations?limit=0", 400, nil)
+
 	// Auto window finds the crash on its own.
 	var auto struct {
 		ID          string

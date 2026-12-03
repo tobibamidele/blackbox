@@ -201,3 +201,40 @@ func (d *DB) EventsSince(ctx context.Context, id string, after int64) ([]Investi
 	}
 	return out, rows.Err()
 }
+
+// InvestigationSummary is a row of the recent-investigations list.
+type InvestigationSummary struct {
+	ID, Pool, TokenMint, Symbol, PoolName, Status string
+	From, To, CreatedAt                           time.Time
+	Headline                                      string
+	Findings                                      int
+	DepthPct                                      sql.NullFloat64
+}
+
+// ListInvestigations returns the newest investigations, optionally for one pool, with the report headline and
+// the depth of the deepest crash finding when present.
+func (d *DB) ListInvestigations(ctx context.Context, pool string, limit int) ([]InvestigationSummary, error) {
+	rows, err := d.QueryContext(ctx, `
+		SELECT i.id, i.pool, i.token_mint, COALESCE(t.symbol,''), COALESCE(p.name,''), i.status, i.window_from, i.window_to, i.created_at,
+		       COALESCE(i.report->>'headline',''),
+		       (SELECT count(*) FROM findings f WHERE f.investigation_id=i.id),
+		       (SELECT max((f.metrics->>'depth_pct')::float8) FROM findings f WHERE f.investigation_id=i.id AND f.kind='price_crash')
+		FROM investigations i
+		JOIN pools p ON p.address=i.pool
+		LEFT JOIN tokens t ON t.mint=i.token_mint
+		WHERE ($1='' OR i.pool=$1)
+		ORDER BY i.created_at DESC LIMIT $2`, pool, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []InvestigationSummary
+	for rows.Next() {
+		var s InvestigationSummary
+		if err := rows.Scan(&s.ID, &s.Pool, &s.TokenMint, &s.Symbol, &s.PoolName, &s.Status, &s.From, &s.To, &s.CreatedAt, &s.Headline, &s.Findings, &s.DepthPct); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}

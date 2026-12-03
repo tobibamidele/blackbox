@@ -301,3 +301,40 @@ func (s *Server) investigationBundle(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 	w.Write(c)
 }
+
+// listInvestigations returns the newest investigations for the home screen.
+func (s *Server) listInvestigations(w http.ResponseWriter, r *http.Request) {
+	limit := 20
+	if v := r.URL.Query().Get("limit"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > 100 {
+			writeErr(w, http.StatusBadRequest, "bad_request", "limit must be between 1 and 100")
+			return
+		}
+		limit = n
+	}
+	rows, err := s.DB.ListInvestigations(r.Context(), r.URL.Query().Get("pool"), limit)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "internal", "database error")
+		return
+	}
+	type item struct {
+		ID          string    `json:"id"`
+		Status      string    `json:"status"`
+		Pool        string    `json:"pool"`
+		PoolName    string    `json:"pool_name"`
+		TokenMint   string    `json:"token_mint"`
+		Symbol      string    `json:"symbol"`
+		WindowStart time.Time `json:"window_start"`
+		WindowEnd   time.Time `json:"window_end"`
+		CreatedAt   time.Time `json:"created_at"`
+		Headline    any       `json:"headline"`
+		Findings    int       `json:"findings"`
+		CrashDepth  *float64  `json:"crash_depth_pct"`
+	}
+	out := make([]item, len(rows))
+	for i, r := range rows {
+		out[i] = item{r.ID, r.Status, r.Pool, r.PoolName, r.TokenMint, r.Symbol, r.From.UTC(), r.To.UTC(), r.CreatedAt.UTC(), nilIfEmpty(r.Headline), r.Findings, nullF(r.DepthPct.Float64, r.DepthPct.Valid)}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"investigations": out})
+}
