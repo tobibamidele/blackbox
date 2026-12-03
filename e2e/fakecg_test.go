@@ -97,6 +97,15 @@ func newFakeCG() *fakeCG {
 	mux.HandleFunc("GET "+net+"/trending_pools", func(w http.ResponseWriter, r *http.Request) {
 		write(w, map[string]any{"data": []any{poolDoc(poolA), poolDoc(poolB)}, "included": append(included(poolA), included(poolB)...)})
 	})
+	listPools := func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("page") != "" && r.URL.Query().Get("page") != "1" {
+			write(w, map[string]any{"data": []any{}})
+			return
+		}
+		write(w, map[string]any{"data": []any{poolDoc(poolA), poolDoc(poolB)}, "included": append(included(poolA), included(poolB)...)})
+	}
+	mux.HandleFunc("GET "+net+"/new_pools", listPools)
+	mux.HandleFunc("GET "+net+"/pools", listPools)
 	mux.HandleFunc("GET /onchain/search/pools", func(w http.ResponseWriter, r *http.Request) {
 		write(w, map[string]any{"data": []any{poolDoc(poolA), poolDoc(poolB)}, "included": append(included(poolA), included(poolB)...)})
 	})

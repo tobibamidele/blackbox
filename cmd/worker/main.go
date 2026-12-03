@@ -3,6 +3,7 @@
 //	worker                      run watchtower + job loop (default)
 //	worker ingest POOL [-from RFC3339] [-to RFC3339]   enqueue a window ingest (default: last 24h)
 //	worker track POOL           fetch a pool and add it to the watchtower
+//	worker corpus [N]           enqueue a lookalike corpus build over up to N pools (default 300)
 package main
 
 import (
@@ -18,6 +19,7 @@ import (
 	"github.com/tobibamidele/blackbox/internal/agent"
 	"github.com/tobibamidele/blackbox/internal/cg"
 	"github.com/tobibamidele/blackbox/internal/config"
+	"github.com/tobibamidele/blackbox/internal/corpus"
 	"github.com/tobibamidele/blackbox/internal/ingest"
 	"github.com/tobibamidele/blackbox/internal/investigate"
 	"github.com/tobibamidele/blackbox/internal/llm"
@@ -80,6 +82,21 @@ func run(log *slog.Logger) error {
 		return nil
 	}
 
+	if len(args) > 0 && args[0] == "corpus" {
+		target := 300
+		if len(args) > 1 {
+			if _, err := fmt.Sscanf(args[1], "%d", &target); err != nil || target <= 0 {
+				return fmt.Errorf("usage: worker corpus [N]")
+			}
+		}
+		id, err := db.Enqueue(ctx, worker.KindBuildCorpus, worker.BuildCorpusPayload{Target: target})
+		if err != nil {
+			return err
+		}
+		fmt.Printf("enqueued corpus build %d (up to %d pools)\n", id, target)
+		return nil
+	}
+
 	if cfg.CGAPIKey == "" {
 		return fmt.Errorf("CG_API_KEY is required")
 	}
@@ -105,9 +122,26 @@ func run(log *slog.Logger) error {
 	} else {
 		log.Info("agent disabled: set LLM_PROVIDER and LLM_API_KEY to enable cited reports")
 	}
-	w := &worker.Worker{DB: db, Ingest: ing, Investigate: inv, Log: log, Poll: 2 * time.Second}
+	cb := &corpus.Builder{CG: client, DB: db, Ingest: ing, Network: cfg.Network, Log: log}
+	w := &worker.Worker{DB: db, Ingest: ing, Investigate: inv, Corpus: cb, Log: log, Poll: 2 * time.Second}
 	log.Info("worker started", "network", cfg.Network, "watch_every", cfg.WatchInterval)
 	go wt.Run(ctx)
+	// Keep the lookalike corpus fresh: build at startup if it is empty, then daily.
+	go func() {
+		t := time.NewTicker(24 * time.Hour)
+		defer t.Stop()
+		if n, err := db.EventCount(ctx); err == nil && n == 0 {
+			db.Enqueue(ctx, worker.KindBuildCorpus, worker.BuildCorpusPayload{Target: 300})
+		}
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				db.Enqueue(ctx, worker.KindBuildCorpus, worker.BuildCorpusPayload{Target: 300})
+			}
+		}
+	}()
 	w.Run(ctx)
 	return nil
 }

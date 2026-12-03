@@ -206,6 +206,26 @@ func (c *Client) TrendingPools(ctx context.Context, network string) ([]PoolInfo,
 	return decodePools(b, network)
 }
 
+// NewPools lists the network's most recently created pools (page 1 is newest).
+func (c *Client) NewPools(ctx context.Context, network string, page int) ([]PoolInfo, error) {
+	q := url.Values{"include": includeAll["include"], "page": {strconv.Itoa(page)}}
+	b, err := c.getBody(ctx, fmt.Sprintf("/onchain/networks/%s/new_pools", network), q)
+	if err != nil {
+		return nil, err
+	}
+	return decodePools(b, network)
+}
+
+// TopPools lists the network's pools by 24h volume (page 1 is highest).
+func (c *Client) TopPools(ctx context.Context, network string, page int) ([]PoolInfo, error) {
+	q := url.Values{"include": includeAll["include"], "page": {strconv.Itoa(page)}, "sort": {"h24_volume_usd_desc"}}
+	b, err := c.getBody(ctx, fmt.Sprintf("/onchain/networks/%s/pools", network), q)
+	if err != nil {
+		return nil, err
+	}
+	return decodePools(b, network)
+}
+
 // TokenPools lists a token's pools ordered by liquidity-weighted volume.
 func (c *Client) TokenPools(ctx context.Context, network, mint string) ([]PoolInfo, error) {
 	q := url.Values{"include": includeAll["include"], "sort": {"h24_volume_usd_liquidity_desc"}}

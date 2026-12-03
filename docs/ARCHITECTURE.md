@@ -26,6 +26,7 @@
 | `internal/investigate` | Loads evidence from Postgres, builds row views and dataset digests, creates and runs investigations (ingest, detect, bundle). |
 | `internal/agent` | Tool-calling investigation loop and the deterministic report verifier. See [AGENT.md](AGENT.md). |
 | `internal/llm` | Provider-neutral tool-calling interface with Anthropic, OpenAI-compatible (OpenRouter, OpenAI) and Gemini adapters. |
+| `internal/lookalike`, `internal/corpus` | Crash feature extraction, DTW ranking and outcome distributions; the corpus builder. See [LOOKALIKES.md](LOOKALIKES.md). |
 | `internal/canonjson` | RFC 8785 canonical JSON and hashing. |
 | `internal/httpapi` | Routes, JSON errors, SSE, CORS, per-IP throttling, recovery. |
 
@@ -47,4 +48,4 @@ Findings cite raw rows by stable string references (`candle:m1:1764590400`, `tra
 so the same reference means the same row in the bundle, the evidence endpoint and, later, the agent's report and the on-chain commitment.
 
 ## Next phases
-Lookalike matching -> Anchor program -> frontend. See the build plan.
+Anchor program -> frontend. See the build plan.

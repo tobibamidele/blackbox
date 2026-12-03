@@ -44,6 +44,42 @@ func FindDrawdowns(cs []store.Candle, minDepth float64) []Drawdown {
 	return out
 }
 
+// FindCrashes returns non-overlapping crashes: for each candle, the fall from the highest close in the preceding maxSpan,
+// kept when at least minDepth. Unlike FindDrawdowns it never measures from an all-time high far in the past, so it is
+// the right tool for scanning long histories for sudden falls. Deepest crashes win overlaps.
+func FindCrashes(cs []store.Candle, minDepth float64, maxSpan time.Duration) []Drawdown {
+	var cands []Drawdown
+	for i := range cs {
+		peakIdx, peak := -1, 0.0
+		for j := i; j >= 0 && cs[i].TS.Sub(cs[j].TS) <= maxSpan; j-- {
+			if cs[j].C > peak {
+				peak, peakIdx = cs[j].C, j
+			}
+		}
+		if peakIdx < 0 || peak <= 0 {
+			continue
+		}
+		if depth := (peak - cs[i].C) / peak; depth >= minDepth {
+			cands = append(cands, Drawdown{PeakIdx: peakIdx, TroughIdx: i, PeakPrice: peak, TroughPrice: cs[i].C, Depth: depth})
+		}
+	}
+	sort.SliceStable(cands, func(i, j int) bool { return cands[i].Depth > cands[j].Depth })
+	var out []Drawdown
+	for _, c := range cands {
+		clash := false
+		for _, a := range out {
+			if c.PeakIdx <= a.TroughIdx && a.PeakIdx <= c.TroughIdx {
+				clash = true
+				break
+			}
+		}
+		if !clash {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
 // detectCrashes reports up to three of the deepest drawdowns in the window (15% or deeper).
 func detectCrashes(ev Evidence) ([]Finding, []Skipped) {
 	if len(ev.Window) < 5 {

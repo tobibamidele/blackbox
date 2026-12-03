@@ -53,6 +53,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/investigations/{id}/stream", s.streamInvestigation)
 	mux.HandleFunc("GET /v1/investigations/{id}/evidence", s.investigationEvidence)
 	mux.HandleFunc("GET /v1/investigations/{id}/bundle", s.investigationBundle)
+	mux.HandleFunc("GET /v1/investigations/{id}/similar", s.similarEvents)
+	mux.HandleFunc("GET /v1/events", s.listEvents)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "not_found", "no such route")
 	})

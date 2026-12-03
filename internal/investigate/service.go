@@ -34,7 +34,7 @@ const (
 // Errors returned to API callers.
 var (
 	ErrBadWindow = errors.New("window must be between 5 minutes and 7 days and end in the past")
-	ErrNoCrash   = errors.New("no drawdown of 15% or more found in the last 14 days of hourly candles")
+	ErrNoCrash   = errors.New("no fall of 15% or more within 24 hours found in the last 14 days of hourly candles")
 	ErrBusy      = errors.New("too many investigations are running; try again shortly")
 )
 
@@ -90,7 +90,7 @@ func (s *Service) Create(ctx context.Context, pool string, from, to time.Time) (
 	return id, store.StatusQueued, false, nil
 }
 
-// AutoWindow picks the window around the deepest drawdown in the pool's last 14 days of hourly candles,
+// AutoWindow picks the window around the deepest fall (15% or more within 24 hours) in the pool's last 14 days of hourly candles,
 // padded by the crash's own duration (at least 2 hours) on each side.
 func (s *Service) AutoWindow(ctx context.Context, pool string) (from, to time.Time, err error) {
 	if _, err := s.Ingest.EnsurePool(ctx, pool); err != nil {
@@ -106,7 +106,7 @@ func (s *Service) AutoWindow(ctx context.Context, pool string) (from, to time.Ti
 	if err != nil {
 		return from, to, err
 	}
-	dds := detect.FindDrawdowns(cs, 0.15)
+	dds := detect.FindCrashes(cs, 0.15, 24*time.Hour) // sudden falls, not slow bleeds from an old high
 	if len(dds) == 0 {
 		return from, to, ErrNoCrash
 	}

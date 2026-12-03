@@ -56,11 +56,38 @@ The first request for a range fetches from CoinGecko and stores it; repeats are 
 }
 ```
 
+### GET /v1/investigations/{id}/similar?k=10
+Historical crashes that resemble this investigation's deepest crash, and what followed them. `k` is 1 to 20 (default 10).
+`409 not_ready` until ingest finished. If no comparison can be built the response is `200` with empty `matches` and a `reason`.
+```json
+{
+  "reference": { "price_path": [0, -0.01, …32 points…], "depth_pct": 60.2, "duration_hours": 1, "volume_multiple": 17.4 },
+  "matches": [ {
+    "event_id": 41, "pool": "…", "symbol": "ABC", "peak": "…", "trough": "…", "window_from": "…", "window_to": "…",
+    "similarity": 0.84, "depth_pct": 58.1, "duration_hours": 2, "volume_multiple": 12.0,
+    "price_path": [0, …32 points…],
+    "fwd": { "h1": -0.04, "h6": 0.12, "h24": null }
+  } ],
+  "distribution": { "h1": { "count": 8, "median": 0.01, "p25": -0.05, "p75": 0.09 }, "h6": { … }, "h24": { "count": 3, "median": …, "p25": …, "p75": … } },
+  "corpus_size": 212,
+  "note": "Distribution of what followed similar historical events (return from the trough close). It is not a forecast."
+}
+```
+`fwd` values are fractional returns from the trough close, `null` until that much time has passed. `price_path` is ln(close / peak price). Method: [LOOKALIKES.md](LOOKALIKES.md).
+
+### GET /v1/events?pool=&min_drawdown=0.3&limit=50
+Browse the lookalike corpus, deepest first. `min_drawdown` is a fraction (0 to 1), `limit` 1 to 200. Items have the same shape as `matches` above (`similarity` is 0).
+```json
+{ "events": [ { "event_id": 41, "pool": "…", "symbol": "ABC", "depth_pct": 58.1, "price_path": [ … ], "fwd": { "h1": null, "h6": null, "h24": null } } ] }
+```
+
 ## Operator commands (worker binary)
 ```
 worker ingest POOL [-from RFC3339] [-to RFC3339]   enqueue a window ingest (default: last 24h)
 worker track POOL                                   add a pool to the watchtower
+worker corpus [N]                                   enqueue a lookalike corpus build over up to N pools (default 300)
 ```
+The worker also builds the corpus at startup if it is empty and then daily.
 
 ## Coming in later phases
-`similar` events, publishing (`publish/prepare`, `publish/confirm`), case registry and challenges. They are specified in the build plan and land with their features.
+publishing (`publish/prepare`, `publish/confirm`), case registry and challenges. They are specified in the build plan and land with their features.

@@ -9,13 +9,22 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/tobibamidele/blackbox/internal/corpus"
 	"github.com/tobibamidele/blackbox/internal/ingest"
 	"github.com/tobibamidele/blackbox/internal/investigate"
 	"github.com/tobibamidele/blackbox/internal/store"
 )
 
 // Job kinds.
-const KindIngestWindow = "ingest_window"
+const (
+	KindIngestWindow = "ingest_window"
+	KindBuildCorpus  = "build_corpus"
+)
+
+// BuildCorpusPayload is the payload of a build_corpus job.
+type BuildCorpusPayload struct {
+	Target int `json:"target"`
+}
 
 // IngestWindowPayload is the payload of an ingest_window job.
 type IngestWindowPayload struct {
@@ -29,6 +38,7 @@ type Worker struct {
 	DB          *store.DB
 	Ingest      *ingest.Service
 	Investigate *investigate.Service
+	Corpus      *corpus.Builder
 	Log         *slog.Logger
 	Poll        time.Duration
 }
@@ -58,6 +68,16 @@ func (w *Worker) handle(ctx context.Context, j *store.Job) error {
 			return fmt.Errorf("bad payload: %w", err)
 		}
 		_, err := w.Ingest.Window(ctx, p.Pool, p.From, p.To)
+		return err
+	case KindBuildCorpus:
+		var p BuildCorpusPayload
+		if err := json.Unmarshal(j.Payload, &p); err != nil {
+			return fmt.Errorf("bad payload: %w", err)
+		}
+		if p.Target <= 0 {
+			p.Target = 300
+		}
+		_, err := w.Corpus.Build(ctx, p.Target)
 		return err
 	case investigate.JobKind:
 		var p investigate.Payload
