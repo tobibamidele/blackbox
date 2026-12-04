@@ -1,0 +1,17 @@
+# Serves the built web app and proxies the API. SITE_ADDRESS defaults to :80; set it to your domain for automatic HTTPS.
+{$SITE_ADDRESS::80} {
+	encode zstd gzip
+
+	# flush_interval -1 stops Caddy buffering Server-Sent Events, which would hold live updates back.
+	handle /v1/* {
+		reverse_proxy api:8080 {
+			flush_interval -1
+		}
+	}
+
+	handle {
+		root * /srv
+		try_files {path} /index.html
+		file_server
+	}
+}

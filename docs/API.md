@@ -50,7 +50,7 @@ The first request for a range fetches from CoinGecko and stores it; repeats are 
 `coverage.gaps` lists spans (unix seconds) with no candle. A gap means no swaps happened or CoinGecko holds no data; it is **not** zero volume.
 ```json
 {
-  "pool": "…", "tf": "m5",
+  "pool": "…", "tf": "m5", "pool_name": "ABC / SOL", "dex": "pumpswap", "token_mint": "…",
   "candles": [ { "ts": 1764590400, "o": 1.0, "h": 1.01, "l": 0.99, "c": 1.0, "v": 120.5 } ],
   "coverage": { "from": 1764583200, "to": 1764588600, "gaps": [ { "from": 1764585000, "to": 1764585000 } ] }
 }

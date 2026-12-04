@@ -2,3 +2,5 @@
 /bin/
 /docs/probe/
 *.test
+/web/node_modules/
+/web/dist/

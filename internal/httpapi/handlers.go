@@ -221,7 +221,8 @@ func (s *Server) candles(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "bad_request", "range too large for this tf; at most 5000 candles per request")
 		return
 	}
-	if _, err := s.Ingest.EnsurePool(r.Context(), pool); err != nil {
+	pinfo, err := s.Ingest.EnsurePool(r.Context(), pool)
+	if err != nil {
 		upstreamErr(w, err)
 		return
 	}
@@ -246,7 +247,7 @@ func (s *Server) candles(w http.ResponseWriter, r *http.Request) {
 		out[i] = candleJSON{TS: c.TS.Unix(), O: c.O, H: c.H, L: c.L, C: c.C, V: c.V}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"pool": pool, "tf": t.Name, "candles": out,
+		"pool": pool, "tf": t.Name, "pool_name": pinfo.Name, "dex": pinfo.Dex, "token_mint": pinfo.TokenMint, "candles": out,
 		"coverage": map[string]any{"from": from.Unix(), "to": to.Unix(), "gaps": findGaps(cs, t, from, to)},
 	})
 }

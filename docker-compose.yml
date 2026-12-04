@@ -20,7 +20,16 @@ services:
       DATABASE_URL: postgres://blackbox:blackbox@postgres:5432/blackbox?sslmode=disable
     depends_on:
       postgres: { condition: service_healthy }
-    ports: ["8080:8080"]
+    expose: ["8080"]
+
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile.web
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:-:80}
+    depends_on: [api]
+    ports: ["80:80", "443:443"]
 
   worker:
     build: .
