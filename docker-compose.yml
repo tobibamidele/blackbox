@@ -1,7 +1,7 @@
 # Local and single-VPS deployment. Secrets come from .env (see .env.example).
 services:
   postgres:
-    image: postgres:16
+    image: postgres:16-alpine
     environment:
       POSTGRES_USER: blackbox
       POSTGRES_PASSWORD: blackbox
