@@ -14,9 +14,9 @@ services:
 
   api:
     build: .
-    command: ["/app/api"]
     env_file: .env
     environment:
+      SERVICE: api
       DATABASE_URL: postgres://blackbox:blackbox@postgres:5432/blackbox?sslmode=disable
     depends_on:
       postgres: { condition: service_healthy }
@@ -33,9 +33,9 @@ services:
 
   worker:
     build: .
-    command: ["/app/worker"]
     env_file: .env
     environment:
+      SERVICE: worker
       DATABASE_URL: postgres://blackbox:blackbox@postgres:5432/blackbox?sslmode=disable
     depends_on:
       postgres: { condition: service_healthy }

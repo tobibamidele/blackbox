@@ -124,15 +124,16 @@ CoinGecko call) and builds the lookalike corpus at startup if empty, then daily.
 
 ## Deploying (managed Postgres + two containers)
 
-`Dockerfile` builds every binary **and** the web app into one image. The default
-process is the API, which serves the built UI at `/` (with SPA fallback for
-client-side routes) and the JSON API at `/v1`. That makes a deploy one web
-process plus one worker, both from the same image:
+`Dockerfile` builds every binary **and** the web app into one image. `SERVICE`
+picks the process: `api` (default) serves the built UI at `/` (with SPA fallback
+for client-side routes) and the JSON API at `/v1`; `worker` runs the watchtower,
+job queue, corpus and agent. That makes a deploy one web process plus one worker,
+both from the same image:
 
-| Process | Start command | Notes |
+| Process | `SERVICE` | Notes |
 |---|---|---|
-| API + web UI | `/app/api` (image default) | mirrors `make api` + `make web-dev` in one process |
-| Worker | `/app/worker` | watchtower, job queue, corpus, agent; no port |
+| API + web UI | `api` (default) | mirrors `make api` + `make web-dev` in one process |
+| Worker | `worker` | watchtower, job queue, corpus, agent; no port |
 
 - **Port.** The API listens on `$PORT` when set (Brimble/most PaaS assign it and
   route to it) and falls back to `HTTP_ADDR` (`:8080`) locally.
@@ -270,6 +271,7 @@ Copy `.env.example` to `.env`. Never commit `.env` (it's gitignored).
 | `NETWORK` | GeckoTerminal network id, `solana` |
 | `HTTP_ADDR` / `CORS_ORIGIN` | API listen address / CORS origin. `PORT` wins over `HTTP_ADDR` when set (platforms route to `PORT`) |
 | `WEB_DIR` | built web app to serve at `/` with SPA fallback; the image sets `/app/web`. Unset means API-only |
+| `SERVICE` | which process the container runs: `api` (default), `worker` or `probe` |
 | `WATCH_INTERVAL` / `TOKEN_SNAPSHOT_EVERY` | watchtower snapshot cadence |
 | `LLM_PROVIDER` | `anthropic` \| `openrouter` \| `openai` \| `openai-compatible` \| `gemini` (inferred from `ANTHROPIC_API_KEY` / `OPENROUTER_API_KEY` / `GEMINI_API_KEY` / `OPENAI_API_KEY` if unset) |
 | `LLM_API_KEY` / `LLM_MODEL` / `LLM_BASE_URL` | model credentials; `LLM_MODEL` required except Anthropic (defaults to `claude-sonnet-5-5`); `LLM_BASE_URL` required for `openai-compatible` |
