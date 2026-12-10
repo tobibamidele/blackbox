@@ -47,7 +47,7 @@ func main() {
 	client := cg.New(cg.Options{BaseURL: cfg.CGBaseURL, APIKey: cfg.CGAPIKey, AuthHeader: cfg.CGAuthHeader, RatePerMin: cfg.CGRatePerMin, Logger: log})
 	ing := &ingest.Service{CG: client, DB: db, Network: cfg.Network, Log: log}
 	srv := &httpapi.Server{
-		DB: db, CG: client, Network: cfg.Network, CORSOrigin: cfg.CORSOrigin, Log: log, Ingest: ing,
+		DB: db, CG: client, Network: cfg.Network, CORSOrigin: cfg.CORSOrigin, WebDir: cfg.WebDir, Log: log, Ingest: ing,
 		Investigate: &investigate.Service{DB: db, Ingest: ing, Network: cfg.Network, Log: log},
 	}
 	hs := &http.Server{Addr: cfg.HTTPAddr, Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second}

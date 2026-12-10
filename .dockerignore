@@ -1,0 +1,8 @@
+.git
+.gitignore
+.env
+bin/
+web/node_modules
+web/dist
+*.test
+docs/probe/

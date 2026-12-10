@@ -9,6 +9,9 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
+	"path"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -31,7 +34,9 @@ type Server struct {
 	Investigate *investigate.Service
 	Network     string
 	CORSOrigin  string
-	Log         *slog.Logger
+	// WebDir optionally holds a built web app (index.html + assets) served at / with SPA fallback.
+	WebDir string
+	Log    *slog.Logger
 
 	// Per-IP request limit; zero values mean 120 requests/minute with a burst of 30.
 	RatePerMin, Burst int
@@ -56,10 +61,42 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/investigations/{id}/bundle", s.investigationBundle)
 	mux.HandleFunc("GET /v1/investigations/{id}/similar", s.similarEvents)
 	mux.HandleFunc("GET /v1/events", s.listEvents)
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		writeErr(w, http.StatusNotFound, "not_found", "no such route")
-	})
+	mux.HandleFunc("/", s.root)
 	return s.recoverer(s.cors(s.throttle(s.logRequests(mux))))
+}
+
+// root serves the built web app when WebDir holds one and otherwise reports an unknown route.
+// Unknown /v1 paths always stay JSON: API clients must never receive the HTML app shell.
+func (s *Server) root(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/v1" || strings.HasPrefix(r.URL.Path, "/v1/") {
+		writeErr(w, http.StatusNotFound, "not_found", "no such route")
+		return
+	}
+	index := filepath.Join(s.WebDir, "index.html")
+	if s.WebDir == "" || !isFile(index) {
+		writeErr(w, http.StatusNotFound, "not_found", "no such route")
+		return
+	}
+	// path.Clean with a leading slash removes any "..", so the join cannot escape WebDir.
+	rel := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
+	if rel != "" && filepath.IsLocal(filepath.FromSlash(rel)) {
+		full := filepath.Join(s.WebDir, filepath.FromSlash(rel))
+		if isFile(full) {
+			if strings.HasPrefix(rel, "assets/") { // Vite hashes these names; they never change in place
+				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			}
+			http.ServeFile(w, r, full)
+			return
+		}
+	}
+	// Client-side routes (/i/:id, /pool/:pool) fall back to the app shell.
+	w.Header().Set("Cache-Control", "no-cache")
+	http.ServeFile(w, r, index)
+}
+
+func isFile(p string) bool {
+	fi, err := os.Stat(p)
+	return err == nil && !fi.IsDir()
 }
 
 // ---- JSON helpers --------------------------------------------------------------------------

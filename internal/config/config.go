@@ -26,6 +26,9 @@ type Config struct {
 
 	HTTPAddr   string
 	CORSOrigin string
+	// WebDir is a directory holding a built web app (index.html + assets). The API serves it at /
+	// when it exists; empty or missing means API-only. Docker sets WEB_DIR=/app/web.
+	WebDir string
 
 	WatchInterval      time.Duration
 	TokenSnapshotEvery time.Duration
@@ -37,14 +40,20 @@ type Config struct {
 // Load reads configuration. DATABASE_URL is required; CG_API_KEY is required by callers that talk to CoinGecko.
 func Load() (Config, error) {
 	loadDotEnv(".env")
+	// Platforms such as Brimble assign PORT and route to it, so it takes precedence over HTTP_ADDR.
+	addr := getenv("HTTP_ADDR", ":8080")
+	if p := os.Getenv("PORT"); p != "" {
+		addr = ":" + strings.TrimPrefix(p, ":")
+	}
 	c := Config{
 		DatabaseURL:        os.Getenv("DATABASE_URL"),
 		CGBaseURL:          getenv("CG_BASE_URL", "https://pro-api.coingecko.com/api/v3"),
 		CGAPIKey:           os.Getenv("CG_API_KEY"),
 		CGAuthHeader:       getenv("CG_AUTH_HEADER", "x-cg-pro-api-key"),
 		Network:            getenv("NETWORK", "solana"),
-		HTTPAddr:           getenv("HTTP_ADDR", ":8080"),
+		HTTPAddr:           addr,
 		CORSOrigin:         getenv("CORS_ORIGIN", "*"),
+		WebDir:             getenv("WEB_DIR", "web/dist"),
 		WatchInterval:      getdur("WATCH_INTERVAL", 60*time.Second),
 		TokenSnapshotEvery: getdur("TOKEN_SNAPSHOT_EVERY", time.Hour),
 		LLM:                llm.ConfigFromEnv(os.Getenv),

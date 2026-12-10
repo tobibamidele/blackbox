@@ -1,4 +1,4 @@
-# HTTP API (Phases 1-2)
+# HTTP API
 
 Base path `/v1`. JSON only. Every error has the shape:
 
@@ -8,6 +8,11 @@ Base path `/v1`. JSON only. Every error has the shape:
 
 Codes: `bad_request` (400), `not_found` (404), `rate_limited` (429, with `Retry-After`), `upstream_error` (502, CoinGecko failed), `internal` (500).
 Clients are limited to 120 requests/minute per IP (burst 30).
+
+When `WEB_DIR` points at a built web app (the container sets `/app/web`), `GET /`
+serves it: real files are served as-is, unknown non-API paths fall back to
+`index.html` for client-side routes, and anything under `/v1` stays a JSON 404.
+Without it, every non-API path is the JSON 404.
 
 Numeric fields that CoinGecko may not know are `null`, never `0`.
 

@@ -122,6 +122,31 @@ go run ./cmd/worker corpus [N]              # (re)build the lookalike corpus ove
 The worker also snapshots tracked pools every minute (50 pools per
 CoinGecko call) and builds the lookalike corpus at startup if empty, then daily.
 
+## Deploying (managed Postgres + two containers)
+
+`Dockerfile` builds every binary **and** the web app into one image. The default
+process is the API, which serves the built UI at `/` (with SPA fallback for
+client-side routes) and the JSON API at `/v1`. That makes a deploy one web
+process plus one worker, both from the same image:
+
+| Process | Start command | Notes |
+|---|---|---|
+| API + web UI | `/app/api` (image default) | mirrors `make api` + `make web-dev` in one process |
+| Worker | `/app/worker` | watchtower, job queue, corpus, agent; no port |
+
+- **Port.** The API listens on `$PORT` when set (Brimble/most PaaS assign it and
+  route to it) and falls back to `HTTP_ADDR` (`:8080`) locally.
+- **Web assets.** The image sets `WEB_DIR=/app/web`; without a built app the
+  API stays JSON-only.
+- **Database.** Point `DATABASE_URL` at a reachable Postgres (Neon, RDS, or the
+  compose service). Migrations run at startup; no separate migrate step.
+- **Secrets.** Set `CG_API_KEY` (and `LLM_*` for agent reports) on both
+  processes. On Brimble, the worker can reference the API project's keys with
+  `{{@project-name.KEY}}` instead of duplicating values.
+- **Local equivalent.** `docker compose up --build` still runs Postgres, the
+  API, the worker, and Caddy serving `web/dist`, which is what `Caddyfile`
+  is for.
+
 ## How it works
 
 ```
@@ -243,7 +268,8 @@ Copy `.env.example` to `.env`. Never commit `.env` (it's gitignored).
 | `CG_BASE_URL` / `CG_AUTH_HEADER` | defaults target the Pro host with `x-cg-pro-api-key`; a Demo key can use `https://api.coingecko.com/api/v3` + `x-cg-demo-api-key` (many endpoints will 4xx) |
 | `CG_RATE_PER_MIN` | our outbound budget (default 450; Analyst allows 500) |
 | `NETWORK` | GeckoTerminal network id, `solana` |
-| `HTTP_ADDR` / `CORS_ORIGIN` | API listen address / CORS origin |
+| `HTTP_ADDR` / `CORS_ORIGIN` | API listen address / CORS origin. `PORT` wins over `HTTP_ADDR` when set (platforms route to `PORT`) |
+| `WEB_DIR` | built web app to serve at `/` with SPA fallback; the image sets `/app/web`. Unset means API-only |
 | `WATCH_INTERVAL` / `TOKEN_SNAPSHOT_EVERY` | watchtower snapshot cadence |
 | `LLM_PROVIDER` | `anthropic` \| `openrouter` \| `openai` \| `openai-compatible` \| `gemini` (inferred from `ANTHROPIC_API_KEY` / `OPENROUTER_API_KEY` / `GEMINI_API_KEY` / `OPENAI_API_KEY` if unset) |
 | `LLM_API_KEY` / `LLM_MODEL` / `LLM_BASE_URL` | model credentials; `LLM_MODEL` required except Anthropic (defaults to `claude-sonnet-5-5`); `LLM_BASE_URL` required for `openai-compatible` |
@@ -304,8 +330,8 @@ docs/          API, architecture, detectors, agent, lookalikes, bundle, frontend
 ```
 
 Stack: **Go 1.23** (single binary per service, only `lib/pq` as a
-dependency) · **Postgres 16** · **React 18 + TypeScript + Vite** ·
-**Docker Compose + Caddy** for deployment.
+dependency) · **Postgres 16** · **React 18 + TypeScript + Vite** (built with
+**bun**) · **Docker Compose + Caddy** for local deployment.
 
 ## Docs
 
