@@ -141,6 +141,9 @@ both from the same image:
   API stays JSON-only.
 - **Database.** Point `DATABASE_URL` at a reachable Postgres (Neon, RDS, or the
   compose service). Migrations run at startup; no separate migrate step.
+  On Neon use the **direct** host, not the `-pooler` one: transaction-mode
+  pooling can mix up the protocol-level statements the driver sends, which
+  surfaces as intermittent `bind message supplies N parameters` errors.
 - **Secrets.** Set `CG_API_KEY` (and `LLM_*` for agent reports) on both
   processes. On Brimble, the worker can reference the API project's keys with
   `{{@project-name.KEY}}` instead of duplicating values.
